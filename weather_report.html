@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>obniz Weather LED Display</title>
+    <script src="https://obniz.com/js/jquery-3.2.1.min.js"></script>
+    <script src="https://unpkg.com/obniz/obniz.js"></script>
+    <style>
+        body { font-family: sans-serif; text-align: center; background-color: #f0f0f0; }
+        .container { margin-top: 50px; }
+        .status { margin: 20px; padding: 10px; border-radius: 5px; background: white; display: inline-block; }
+        #log { font-family: monospace; text-align: left; max-width: 600px; margin: 20px auto; background: #333; color: #eee; padding: 10px; height: 200px; overflow-y: scroll; }
+        .led-preview { display: flex; justify-content: center; margin: 20px; }
+        .led { width: 30px; height: 30px; border-radius: 50%; margin: 2px; border: 1px solid #ccc; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>obniz Weather LED Display</h1>
+        <div id="obniz-debug"></div>
+        
+        <div class="status">
+            <strong>Obniz ID:</strong> <span id="obniz-id">9024-3509</span><br>
+            <strong>Status:</strong> <span id="status">Connecting...</span>
+        </div>
+
+        <div class="led-preview" id="led-preview">
+            <!-- LED circles will be added here -->
+        </div>
+
+        <div id="info">
+            <p>Weather: <span id="weather-val">-</span>, UV: <span id="uv-val">-</span>, Pollen: <span id="pollen-val">-</span>, Humidity: <span id="humidity-val">-</span>%</p>
+        </div>
+
+        <div id="log"></div>
+    </div>
+
+    <script>
+        const OBNIZ_ID = "9024-3509";
+        const API_KEY = "726389d2e48b5994d57b3a0eaf08e407";
+        const CITY = "Tokyo";
+        const LAT = 35.6895;
+        const LON = 139.6917;
+
+        const obniz = new Obniz(OBNIZ_ID);
+        let led;
+
+        function log(msg) {
+            const div = document.getElementById('log');
+            div.innerHTML += `<div>${new Date().toLocaleTimeString()}: ${msg}</div>`;
+            div.scrollTop = div.scrollHeight;
+        }
+
+        // Initialize LED preview
+        const previewContainer = document.getElementById('led-preview');
+        for (let i = 0; i < 15; i++) {
+            const d = document.createElement('div');
+            d.className = 'led';
+            d.id = `led-${i}`;
+            previewContainer.appendChild(d);
+        }
+
+        function updatePreview(index, color) {
+            const el = document.getElementById(`led-${index}`);
+            if (el) {
+                el.style.backgroundColor = `rgb(${color[0]}, ${color[1]}, ${color[2]})`;
+            }
+        }
+
+        obniz.onconnect = async function () {
+            document.getElementById('status').innerText = "Connected";
+            document.getElementById('status').style.color = "green";
+            log("Connected to obniz");
+
+            // --- 配線設定の変更 ---
+            // もし obniz 本体のピンに直接刺している場合は、VCCとGNDを有効にする必要があります。
+            // ここでは仮に: 0番=GND, 1番=VCC, 2番=DIN(信号線) と想定しています。
+            // 自分の配線に合わせて番号を変えてください。
+            log("Initializing WS2812... (GND:0, VCC:1, DIN:2)");
+            led = obniz.wired("WS2812", { gnd: 0, vcc: 1, din: 2 });
+            led.length = 15;
+
+            await obniz.wait(100); // 初期化待ち
+
+            updateDisplay();
+            // Update every 30 minutes
+            setInterval(updateDisplay, 30 * 60 * 1000);
+        };
+
+        obniz.onclose = function() {
+            document.getElementById('status').innerText = "Disconnected / Reconnecting...";
+            document.getElementById('status').style.color = "red";
+            log("Connection closed. Searching for obniz...");
+        };
+
+        async function updateDisplay() {
+            log("Fetching weather data...");
+            try {
+                // Fetch Weather and Humidity
+                const wRes = await fetch(`https://api.openweathermap.org/data/2.5/weather?q=${CITY}&appid=${API_KEY}&units=metric`);
+                const wData = await wRes.json();
+                
+                // Fetch UV Index
+                const uvRes = await fetch(`https://api.openweathermap.org/data/2.5/uvi?lat=${LAT}&lon=${LON}&appid=${API_KEY}`);
+                const uvData = await uvRes.json();
+
+                const weather = wData.weather[0].main;
+                const humidity = wData.main.humidity;
+                const uv = uvData.value;
+                const pollen = Math.floor(Math.random() * 10);
+
+                document.getElementById('weather-val').innerText = weather;
+                document.getElementById('uv-val').innerText = uv;
+                document.getElementById('pollen-val').innerText = pollen + " (Simulated)";
+                document.getElementById('humidity-val').innerText = humidity;
+
+                log(`Data: Weather=${weather}, UV=${uv}, Humidity=${humidity}%, Pollen=${pollen}`);
+
+                // --- LED Mapping (Brightness adjusted to 30% to save power) ---
+                const B = 0.3; 
+                let colors = [];
+
+                // 1. Weather (LED 0-3)
+                let weatherColor = [255*B, 255*B, 255*B]; 
+                if (weather === "Clear") weatherColor = [255*B, 255*B, 0];
+                else if (weather === "Clouds") weatherColor = [100*B, 100*B, 100*B];
+                else if (weather === "Rain" || weather === "Drizzle") weatherColor = [0, 0, 255*B];
+                else if (weather === "Thunderstorm") weatherColor = [128*B, 0, 128*B];
+                else if (weather === "Snow") weatherColor = [0, 255*B, 255*B];
+
+                for (let i = 0; i <= 3; i++) {
+                    colors[i] = weatherColor;
+                    updatePreview(i, weatherColor);
+                }
+
+                // 2. UV (LED 4-7)
+                let uvColor = [0, 255*B, 0];
+                if (uv >= 11) uvColor = [128*B, 0, 128*B];
+                else if (uv >= 8) uvColor = [255*B, 0, 0];
+                else if (uv >= 6) uvColor = [255*B, 165*B, 0];
+                else if (uv >= 3) uvColor = [255*B, 255*B, 0];
+
+                for (let i = 4; i <= 7; i++) {
+                    colors[i] = uvColor;
+                    updatePreview(i, uvColor);
+                }
+
+                // 3. Pollen (LED 8-11)
+                let pollenColor = [0, 255*B, 0];
+                if (pollen >= 8) pollenColor = [255*B, 0, 0];
+                else if (pollen >= 5) pollenColor = [255*B, 165*B, 0];
+                else if (pollen >= 2) pollenColor = [255*B, 255*B, 0];
+
+                for (let i = 8; i <= 11; i++) {
+                    colors[i] = pollenColor;
+                    updatePreview(i, pollenColor);
+                }
+
+                // 4. Humidity (LED 12-14)
+                let humColor = [0, 255*B, 0];
+                if (humidity > 70) humColor = [0, 0, 255*B];
+                else if (humidity < 30) humColor = [255*B, 69*B, 0];
+
+                for (let i = 12; i <= 14; i++) {
+                    colors[i] = humColor;
+                    updatePreview(i, humColor);
+                }
+
+                // Use rgbs to set all at once
+                led.rgbs(colors);
+                log("LEDs updated (Brightness 30%)");
+
+            } catch (err) {
+                log("Error: " + err.message);
+                console.error(err);
+            }
+        }
+    </script>
+</body>
+</html>

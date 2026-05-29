@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="X-UA-Compatible" content="ie=edge" />
+    <script src="https://obniz.com/js/jquery-3.2.1.min.js"></script>
+    <script src="https://unpkg.com/obniz/obniz.js"></script>
+
+    <title>LED Touch Game</title>
+    <style>
+      :root {
+        color: #1f2933;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+          sans-serif;
+        background: #f5f7fa;
+      }
+
+      body {
+        margin: 0;
+      }
+
+      main {
+        max-width: 860px;
+        margin: 0 auto;
+        padding: 24px;
+      }
+
+      h1 {
+        margin: 0 0 16px;
+        font-size: clamp(28px, 6vw, 44px);
+        line-height: 1.05;
+      }
+
+      .toolbar,
+      .scoreboard {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        align-items: center;
+        margin: 16px 0;
+      }
+
+      label {
+        display: grid;
+        gap: 4px;
+        font-size: 14px;
+        font-weight: 700;
+      }
+
+      input {
+        box-sizing: border-box;
+        width: 150px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        padding: 9px 10px;
+        font: inherit;
+      }
+
+      button {
+        border: 0;
+        border-radius: 6px;
+        background: #2563eb;
+        color: white;
+        cursor: pointer;
+        font: inherit;
+        font-weight: 700;
+      }
+
+      button:disabled {
+        background: #9aa6b2;
+        cursor: not-allowed;
+      }
+
+      .action {
+        min-height: 40px;
+        padding: 0 14px;
+      }
+
+      .status {
+        min-height: 24px;
+        font-weight: 700;
+      }
+
+      .scorebox {
+        min-width: 100px;
+        border-left: 4px solid #2563eb;
+        padding-left: 10px;
+      }
+
+      .scorebox span {
+        display: block;
+        color: #52606d;
+        font-size: 13px;
+        font-weight: 700;
+      }
+
+      .scorebox strong {
+        font-size: 28px;
+      }
+
+      .board {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(48px, 1fr));
+        gap: 10px;
+        margin-top: 18px;
+      }
+
+      .pad {
+        aspect-ratio: 1;
+        min-width: 0;
+        background: #dde5f0;
+        color: #1f2933;
+        box-shadow: inset 0 -4px 0 rgba(15, 23, 42, 0.12);
+        font-size: clamp(20px, 6vw, 34px);
+      }
+
+      .pad.target {
+        background: #f59e0b;
+        color: #111827;
+      }
+
+      .pad:disabled {
+        background: #cbd5e1;
+        color: #52606d;
+        cursor: not-allowed;
+      }
+
+      .pad.hit {
+        background: #22c55e;
+        color: #062e16;
+      }
+
+      .pad.miss {
+        background: #ef4444;
+        color: #fff;
+      }
+
+      .note {
+        color: #52606d;
+        line-height: 1.6;
+      }
+
+      @media (max-width: 560px) {
+        main {
+          padding: 18px;
+        }
+
+        .board {
+          grid-template-columns: repeat(3, minmax(64px, 1fr));
+        }
+
+        input,
+        .action {
+          width: 100%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="obniz-debug"></div>
+    <main>
+      <h1>LED Touch Game</h1>
+
+      <div class="toolbar">
+        <label>
+          obniz ID
+          <input id="obniz-id" inputmode="numeric" placeholder="XXXX-XXXX" />
+        </label>
+        <label>
+          DIN pin
+          <input id="din-pin" inputmode="numeric" value="26" />
+        </label>
+        <button class="action" id="connect">接続</button>
+        <button class="action" id="start" disabled>スタート</button>
+        <button class="action" id="clear" disabled>消灯</button>
+      </div>
+
+      <div class="status" id="status">obniz IDを入力して接続してください。</div>
+
+      <div class="scoreboard">
+        <div class="scorebox">
+          <span>スコア</span>
+          <strong id="score">0</strong>
+        </div>
+        <div class="scorebox">
+          <span>残り</span>
+          <strong id="time">30</strong>
+        </div>
+        <div class="scorebox">
+          <span>お題</span>
+          <strong id="target">-</strong>
+        </div>
+      </div>
+
+      <div class="board" id="board" aria-label="LED buttons"></div>
+      <p class="note">
+        LEDが光った場所と同じ番号を画面で押してください。画面側の正解ボタンは光りません。
+      </p>
+    </main>
+
+    <script>
+      const LED_LENGTH = 15;
+      const GAME_SECONDS = 30;
+      const COLORS = {
+        off: [0, 0, 0],
+        idle: [0x05, 0x08, 0x10],
+        target: [0x55, 0x36, 0x00],
+        hit: [0x00, 0x66, 0x22],
+        miss: [0x66, 0x00, 0x00],
+        press: [0x00, 0x20, 0x66]
+      };
+
+      let obniz;
+      let leds;
+      let connected = false;
+      let playing = false;
+      let score = 0;
+      let timeLeft = GAME_SECONDS;
+      let targetIndex = -1;
+      let timerId;
+      let restoreId;
+
+      const board = document.querySelector("#board");
+      const status = document.querySelector("#status");
+      const scoreEl = document.querySelector("#score");
+      const timeEl = document.querySelector("#time");
+      const targetEl = document.querySelector("#target");
+      const connectBtn = document.querySelector("#connect");
+      const startBtn = document.querySelector("#start");
+      const clearBtn = document.querySelector("#clear");
+      const obnizIdInput = document.querySelector("#obniz-id");
+      const dinPinInput = document.querySelector("#din-pin");
+
+      for (let i = 0; i < LED_LENGTH; i++) {
+        const button = document.createElement("button");
+        button.className = "pad";
+        button.type = "button";
+        button.textContent = i + 1;
+        button.addEventListener("click", () => pressPad(i));
+        board.appendChild(button);
+      }
+
+      const pads = Array.from(document.querySelectorAll(".pad"));
+
+      connectBtn.addEventListener("click", connectObniz);
+      startBtn.addEventListener("click", startGame);
+      clearBtn.addEventListener("click", clearLeds);
+
+      function connectObniz() {
+        const obnizId = obnizIdInput.value.trim();
+        const dinPin = Number(dinPinInput.value);
+
+        if (!obnizId) {
+          setStatus("obniz IDを入力してください。");
+          return;
+        }
+
+        if (!Number.isInteger(dinPin) || dinPin < 0) {
+          setStatus("DIN pinには0以上の数字を入力してください。");
+          return;
+        }
+
+        setStatus("接続中...");
+        connectBtn.disabled = true;
+
+        obniz = new Obniz(obnizId);
+        obniz.onconnect = async function () {
+          leds = obniz.wired("WS2812", { din: dinPin });
+          connected = true;
+          startBtn.disabled = false;
+          clearBtn.disabled = false;
+          setStatus("接続しました。スタートを押してください。");
+          showIdle();
+        };
+
+        obniz.onclose = async function () {
+          connected = false;
+          playing = false;
+          startBtn.disabled = true;
+          clearBtn.disabled = true;
+          connectBtn.disabled = false;
+          window.clearInterval(timerId);
+          setStatus("接続が切れました。");
+        };
+      }
+
+      function startGame() {
+        score = 0;
+        timeLeft = GAME_SECONDS;
+        targetIndex = -1;
+        playing = true;
+        updateScore();
+        nextTarget();
+        setStatus("LEDが光った場所と同じ番号を押してください。");
+        startBtn.disabled = true;
+
+        window.clearInterval(timerId);
+        timerId = window.setInterval(() => {
+          timeLeft -= 1;
+          timeEl.textContent = timeLeft;
+          if (timeLeft <= 0) {
+            finishGame();
+          }
+        }, 1000);
+      }
+
+      function pressPad(index) {
+        if (!connected) {
+          setStatus("先にobnizへ接続してください。");
+          flashPad(index, "miss");
+          return;
+        }
+
+        if (!playing) {
+          flashLed(index, COLORS.press, 500);
+          flashPad(index, "hit");
+          setStatus(`${index + 1}番のLEDを光らせました。`);
+          return;
+        }
+
+        if (index === targetIndex) {
+          score += 1;
+          updateScore();
+          flashLed(index, COLORS.hit, 350, () => nextTarget(index));
+          flashPad(index, "hit");
+          setStatus("正解です。");
+        } else {
+          score = Math.max(0, score - 1);
+          updateScore();
+          flashLed(index, COLORS.miss, 350);
+          flashPad(index, "miss");
+          setStatus(`${index + 1}番ではありません。`);
+        }
+      }
+
+      function nextTarget(previousIndex) {
+        let next = Math.floor(Math.random() * LED_LENGTH);
+        if (LED_LENGTH > 1) {
+          while (next === previousIndex) {
+            next = Math.floor(Math.random() * LED_LENGTH);
+          }
+        }
+
+        targetIndex = next;
+        targetEl.textContent = "LED";
+        drawTargetLed();
+      }
+
+      function finishGame() {
+        playing = false;
+        targetIndex = -1;
+        targetEl.textContent = "-";
+        startBtn.disabled = false;
+        window.clearInterval(timerId);
+        updateScore();
+        setStatus(`終了。スコアは${score}点です。`);
+        writeAll(COLORS.off);
+      }
+
+      function clearLeds() {
+        playing = false;
+        targetIndex = -1;
+        startBtn.disabled = false;
+        window.clearInterval(timerId);
+        timeLeft = GAME_SECONDS;
+        targetEl.textContent = "-";
+        updateScore();
+        writeAll(COLORS.off);
+        setStatus("消灯しました。");
+      }
+
+      function showIdle() {
+        const colors = Array.from({ length: LED_LENGTH }, () => COLORS.idle);
+        writeColors(colors);
+      }
+
+      function drawTargetLed() {
+        const colors = Array.from({ length: LED_LENGTH }, () => COLORS.off);
+        if (targetIndex >= 0) {
+          colors[targetIndex] = COLORS.target;
+        }
+        writeColors(colors);
+      }
+
+      function flashLed(index, color, duration, afterFlash) {
+        window.clearTimeout(restoreId);
+        const colors = Array.from({ length: LED_LENGTH }, () => COLORS.off);
+        colors[index] = color;
+        writeColors(colors);
+        restoreId = window.setTimeout(() => {
+          if (afterFlash) {
+            afterFlash();
+            return;
+          }
+
+          if (playing) {
+            drawTargetLed();
+          } else {
+            writeAll(COLORS.off);
+          }
+        }, duration);
+      }
+
+      function writeAll(color) {
+        writeColors(Array.from({ length: LED_LENGTH }, () => color));
+      }
+
+      function writeColors(colors) {
+        if (!leds) return;
+        leds.rgbs(colors);
+      }
+
+      function flashPad(index, className) {
+        pads[index].classList.add(className);
+        window.setTimeout(() => {
+          pads[index].classList.remove(className);
+        }, 250);
+      }
+
+      function updateScore() {
+        scoreEl.textContent = score;
+        timeEl.textContent = timeLeft;
+      }
+
+      function setStatus(message) {
+        status.textContent = message;
+      }
+    </script>
+  </body>
+</html>
